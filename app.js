@@ -1,7 +1,17 @@
 // ─── app.js ─────────────────────────────────────────────────────────
 // UI logic: wires up the form, draws the chart, computes stats.
 // All database work is done through db.js (loadEntries, saveEntry, loadEntryByDay).
+// Date helpers are provided by dates.js.
 // ─────────────────────────────────────────────────────────────────────
+
+// ─── Constants ─────────────────────────────────────────────────────
+const MOOD_DANGER_LOW = 4;
+const MOOD_DANGER_HIGH = 8;
+const COLOR_ACCENT = "#F29100";
+const COLOR_ACCENT_BG = "rgba(242, 145, 0, 0.12)";
+const COLOR_MEAN_LINE = "rgba(242, 145, 0, 0.45)";
+const COLOR_DANGER_BAND = "rgba(214, 60, 60, 0.08)";
+const COLOR_SAFE_BAND = "rgba(46, 158, 90, 0.08)";
 
 // ─── DOM references ────────────────────────────────────────────────
 const inputDate    = document.getElementById("input-date");
@@ -27,33 +37,39 @@ const statDanger = document.getElementById("stat-danger");
 let entries = [];       // all mood entries, kept in sync
 let moodChart = null;   // Chart.js instance (created once, updated later)
 
-// ─── Helpers ───────────────────────────────────────────────────────
-
-/** Return today's date as an ISO string (YYYY-MM-DD) in the local timezone. */
-function todayISO() {
-  const d = new Date();
-  // Avoid UTC shifting by manually building the string
-  const yyyy = d.getFullYear();
-  const mm   = String(d.getMonth() + 1).padStart(2, "0");
-  const dd   = String(d.getDate()).padStart(2, "0");
-  return `${yyyy}-${mm}-${dd}`;
-}
-
-/** Format an ISO date string like "25 Oct" for the chart X-axis. */
-function shortDate(isoStr) {
-  const d = new Date(isoStr + "T00:00:00"); // force local midnight
-  return d.toLocaleDateString("en-GB", { day: "numeric", month: "short" });
-}
-
-/** Format an ISO date string like "25 Oct 2026" for tooltips / stats. */
-function longDate(isoStr) {
-  const d = new Date(isoStr + "T00:00:00");
-  return d.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
-}
+// ─── Math & Data Helpers ───────────────────────────────────────────
 
 /** Round a number to 1 decimal place. */
 function round1(n) {
   return Math.round(n * 10) / 10;
+}
+
+/** Calculate the average mood of an array of entries (or numbers). */
+function average(data) {
+  if (!data || data.length === 0) return 0;
+  const sum = data.reduce((s, e) => s + (typeof e === "number" ? e : e.mood), 0);
+  return sum / data.length;
+}
+
+// ─── Feedback Helper ───────────────────────────────────────────────
+
+/**
+ * Show a temporary success/error feedback message on a given element.
+ * Each element keeps its own timer so messages do not collide.
+ *
+ * @param {HTMLElement} element - feedback container element
+ * @param {string} msg - message to show
+ * @param {boolean} success - true for success, false for error
+ */
+function showFeedback(element, msg, success) {
+  if (!element) return;
+  element.textContent = msg;
+  element.className = "save-feedback " + (success ? "success" : "error");
+  clearTimeout(element._feedbackTimer);
+  element._feedbackTimer = setTimeout(() => {
+    element.textContent = "";
+    element.className = "save-feedback";
+  }, 3000);
 }
 
 // ─── Initialisation ────────────────────────────────────────────────
@@ -104,36 +120,24 @@ btnSave.addEventListener("click", async () => {
   const note = inputNote.value.trim().slice(0, 500); // enforce max length
 
   if (!day) {
-    showFeedback("Please pick a date.", false);
+    showFeedback(saveFeedback, "Please pick a date.", false);
     return;
   }
 
   btnSave.disabled = true;
   try {
     await saveEntry(day, mood, note);
-    showFeedback("✓ Saved!", true);
+    showFeedback(saveFeedback, "✓ Saved!", true);
 
-    // Reload all data so the chart and stats reflect the change.
+    // Reload mood data so the chart and stats reflect the change.
     await refreshAll();
   } catch (err) {
     console.error("Save failed:", err);
-    showFeedback("Error: " + err.message, false);
+    showFeedback(saveFeedback, "Error: " + err.message, false);
   } finally {
     btnSave.disabled = false;
   }
 });
-
-/** Show a temporary success/error message under the Save button. */
-function showFeedback(msg, success) {
-  saveFeedback.textContent = msg;
-  saveFeedback.className = "save-feedback " + (success ? "success" : "error");
-  // Fade out after 3 seconds
-  clearTimeout(showFeedback._timer);
-  showFeedback._timer = setTimeout(() => {
-    saveFeedback.textContent = "";
-    saveFeedback.className = "save-feedback";
-  }, 3000);
-}
 
 // ─── Data loading & refresh ────────────────────────────────────────
 
@@ -145,16 +149,7 @@ async function refreshAll() {
     updateChart(entries);
   } catch (err) {
     console.error("Failed to load entries:", err);
-    showFeedback("Could not load data: " + err.message, false);
-  }
-
-  // Refresh habits if the habits module is loaded
-  if (typeof refreshHabits === "function") {
-    try {
-      await refreshHabits();
-    } catch (err) {
-      console.error("Failed to refresh habits:", err);
-    }
+    showFeedback(saveFeedback, "Could not load data: " + err.message, false);
   }
 }
 
@@ -172,13 +167,11 @@ function updateStats(data) {
   }
 
   // All-time average
-  const avg = data.reduce((s, e) => s + e.mood, 0) / data.length;
-  statAvg.textContent = round1(avg);
+  statAvg.textContent = round1(average(data));
 
   // Last-7-days average (by most recent 7 entries, not calendar days)
   const last7 = data.slice(-7);
-  const avg7 = last7.reduce((s, e) => s + e.mood, 0) / last7.length;
-  statAvg7.textContent = round1(avg7);
+  statAvg7.textContent = round1(average(last7));
 
   // Count
   statCount.textContent = data.length;
@@ -191,12 +184,12 @@ function updateStats(data) {
   const low = data.reduce((a, b) => (b.mood < a.mood ? b : a));
   statLow.textContent = shortDate(low.day);
 
-  // Danger days: mood ≤ 4  OR  mood ≥ 8 (outside the safe 4–8 band)
-  const dangerCount = data.filter(e => e.mood <= 4 || e.mood >= 8).length;
+  // Danger days: mood outside the safe 4–8 band
+  const dangerCount = data.filter(e => e.mood <= MOOD_DANGER_LOW || e.mood >= MOOD_DANGER_HIGH).length;
   statDanger.textContent = dangerCount;
 }
 
-// ─── Chart ─────────────────────────────────────────────────────────
+// ─── Chart Plugins ─────────────────────────────────────────────────
 
 /**
  * Chart.js plugin: paints coloured horizontal bands behind the chart.
@@ -207,9 +200,8 @@ function updateStats(data) {
 const zoneBackgroundPlugin = {
   id: "zoneBackground",
   beforeDraw(chart) {
-    const { ctx, chartArea: { left, right, top, bottom }, scales: { y } } = chart;
+    const { ctx, chartArea: { left, right }, scales: { y } } = chart;
 
-    // Helper: fill a horizontal band between two mood values
     function fillBand(low, high, colour) {
       const yTop    = y.getPixelForValue(high);
       const yBottom = y.getPixelForValue(low);
@@ -218,9 +210,9 @@ const zoneBackgroundPlugin = {
     }
 
     ctx.save();
-    fillBand(0, 4,  "rgba(214, 60, 60, 0.08)");   // red — low mood danger
-    fillBand(4, 8,  "rgba(46, 158, 90, 0.08)");    // green — safe zone
-    fillBand(8, 10, "rgba(214, 60, 60, 0.08)");    // red — high mood danger
+    fillBand(0, MOOD_DANGER_LOW, COLOR_DANGER_BAND);
+    fillBand(MOOD_DANGER_LOW, MOOD_DANGER_HIGH, COLOR_SAFE_BAND);
+    fillBand(MOOD_DANGER_HIGH, 10, COLOR_DANGER_BAND);
     ctx.restore();
   }
 };
@@ -229,7 +221,6 @@ Chart.register(zoneBackgroundPlugin);
 
 /**
  * Chart.js plugin: draws a dashed horizontal line at the mean mood.
- * Registered only once; it reads the mean from the chart's options.
  */
 const meanLinePlugin = {
   id: "meanLine",
@@ -244,7 +235,7 @@ const meanLinePlugin = {
     ctx.save();
     ctx.beginPath();
     ctx.setLineDash([6, 4]);
-    ctx.strokeStyle = "rgba(242, 145, 0, 0.45)";
+    ctx.strokeStyle = COLOR_MEAN_LINE;
     ctx.lineWidth = 1.5;
     ctx.moveTo(chart.chartArea.left, yPixel);
     ctx.lineTo(chart.chartArea.right, yPixel);
@@ -253,8 +244,9 @@ const meanLinePlugin = {
   }
 };
 
-// Register the plugin globally so every chart instance uses it.
 Chart.register(meanLinePlugin);
+
+// ─── Chart Creation & Update ───────────────────────────────────────
 
 /** Detect if dark mode is active for chart text/grid colours. */
 function isDarkMode() {
@@ -266,66 +258,40 @@ function chartColors() {
   return {
     text:  dark ? "#c8c8c8" : "#555",
     grid:  dark ? "rgba(255,255,255,0.06)" : "rgba(0,0,0,0.05)",
-    point: dark ? "#fdb644" : "#F29100",
+    point: dark ? "#fdb644" : COLOR_ACCENT,
     bg:    dark ? "#26262b" : "#ffffff",
   };
 }
 
 /**
- * Create or update the Chart.js line chart.
- * The canvas sits inside a horizontally-scrollable wrapper.
+ * Build the reusable Chart.js configuration once.
+ * Tooltips dynamically read dates and notes from chart.data on each render.
  */
-function updateChart(data) {
-  const canvas = document.getElementById("mood-chart");
-
-  // Show/hide empty state
-  if (data.length === 0) {
-    emptyState.style.display = "block";
-    chartInner.style.display = "none";
-    if (moodChart) { moodChart.destroy(); moodChart = null; }
-    return;
-  }
-  emptyState.style.display = "none";
-  chartInner.style.display = "block";
-
-  // Compute the inner width: at least the viewport, or days * 56px
-  const dayWidth = 56; // pixels per day point
-  const minWidth = Math.max(chartScroll.clientWidth, data.length * dayWidth);
-  chartInner.style.width = minWidth + "px";
-
-  // Prepare data arrays
-  const labels = data.map(e => shortDate(e.day));
-  const moods  = data.map(e => e.mood);
-  const notes  = data.map(e => e.note || "");
-  const days   = data.map(e => e.day); // ISO strings for tooltip
-
-  // Mean mood for the dashed line
-  const mean = data.reduce((s, e) => s + e.mood, 0) / data.length;
-
+function createChartConfig() {
   const colors = chartColors();
-
-  // Build configuration
-  const config = {
+  return {
     type: "line",
     data: {
-      labels,
+      labels: [],
       datasets: [{
         label: "Mood",
-        data: moods,
-        borderColor: "#F29100",
-        backgroundColor: "rgba(242, 145, 0, 0.12)",
+        data: [],
+        borderColor: COLOR_ACCENT,
+        backgroundColor: COLOR_ACCENT_BG,
         pointBackgroundColor: colors.point,
         pointBorderColor: colors.point,
         pointRadius: 5,
         pointHoverRadius: 8,
         borderWidth: 2.5,
-        tension: 0.35,         // slight smoothing for a hand-drawn feel
+        tension: 0.35,
         fill: false,
       }],
+      days: [],
+      notes: [],
     },
     options: {
       responsive: true,
-      maintainAspectRatio: false,   // fixed height in CSS (320px)
+      maintainAspectRatio: false,
       interaction: {
         mode: "nearest",
         intersect: false,
@@ -336,29 +302,27 @@ function updateChart(data) {
           backgroundColor: colors.bg,
           titleColor: colors.text,
           bodyColor: colors.text,
-          borderColor: "#F29100",
+          borderColor: COLOR_ACCENT,
           borderWidth: 1,
           padding: 10,
           cornerRadius: 8,
           displayColors: false,
           callbacks: {
             title(items) {
-              // Show the full date
-              const idx = items[0].dataIndex;
-              return longDate(days[idx]);
+              const day = items[0]?.chart?.data?.days?.[items[0].dataIndex];
+              return day ? longDate(day) : "";
             },
             label(item) {
               return "Mood: " + item.raw;
             },
             afterLabel(item) {
-              const n = notes[item.dataIndex];
-              return n ? "📝 " + n : "";
+              const note = item.chart?.data?.notes?.[item.dataIndex];
+              return note ? "📝 " + note : "";
             },
           },
         },
-        // Custom plugin option: pass the mean value
         meanLine: {
-          value: round1(mean),
+          value: null,
         },
       },
       scales: {
@@ -388,55 +352,83 @@ function updateChart(data) {
       },
     },
   };
+}
 
-  // Create or update
-  if (moodChart) {
-    // Update existing chart in-place
-    moodChart.data.labels = labels;
-    moodChart.data.datasets[0].data = moods;
-    moodChart.options.plugins.meanLine.value = round1(mean);
-    // Refresh tooltip closure data
-    moodChart.options.plugins.tooltip.callbacks.title = config.options.plugins.tooltip.callbacks.title;
-    moodChart.options.plugins.tooltip.callbacks.afterLabel = config.options.plugins.tooltip.callbacks.afterLabel;
-    // Update colours (in case dark mode toggled)
-    const c = chartColors();
-    moodChart.options.scales.y.ticks.color = c.text;
-    moodChart.options.scales.y.grid.color  = c.grid;
-    moodChart.options.scales.x.ticks.color = c.text;
-    moodChart.data.datasets[0].pointBackgroundColor = c.point;
-    moodChart.data.datasets[0].pointBorderColor = c.point;
-    moodChart.options.plugins.tooltip.backgroundColor = c.bg;
-    moodChart.options.plugins.tooltip.titleColor = c.text;
-    moodChart.options.plugins.tooltip.bodyColor  = c.text;
-    moodChart.update();
-  } else {
-    moodChart = new Chart(canvas, config);
+/** Synchronize chart colors with current theme. */
+function applyChartColors(chart) {
+  const c = chartColors();
+  chart.options.scales.y.ticks.color = c.text;
+  chart.options.scales.y.grid.color  = c.grid;
+  chart.options.scales.x.ticks.color = c.text;
+  chart.data.datasets[0].pointBackgroundColor = c.point;
+  chart.data.datasets[0].pointBorderColor = c.point;
+  chart.options.plugins.tooltip.backgroundColor = c.bg;
+  chart.options.plugins.tooltip.titleColor = c.text;
+  chart.options.plugins.tooltip.bodyColor  = c.text;
+}
+
+/**
+ * Create or update the Chart.js line chart.
+ * Reuses the existing chart instance without rebuilding or copying properties one by one.
+ */
+function updateChart(data) {
+  const canvas = document.getElementById("mood-chart");
+
+  if (data.length === 0) {
+    emptyState.style.display = "block";
+    chartInner.style.display = "none";
+    if (moodChart) { moodChart.destroy(); moodChart = null; }
+    return;
+  }
+  emptyState.style.display = "none";
+  chartInner.style.display = "block";
+
+  // Compute inner width: at least the viewport, or days * 56px
+  const dayWidth = 56;
+  const minWidth = Math.max(chartScroll.clientWidth, data.length * dayWidth);
+  chartInner.style.width = minWidth + "px";
+
+  if (!moodChart) {
+    moodChart = new Chart(canvas, createChartConfig());
   }
 
-  // Scroll the wrapper to the far right so the most recent day is visible
+  // Update data & mean line in-place
+  moodChart.data.labels = data.map(e => shortDate(e.day));
+  moodChart.data.datasets[0].data = data.map(e => e.mood);
+  moodChart.data.days = data.map(e => e.day);
+  moodChart.data.notes = data.map(e => e.note || "");
+  moodChart.options.plugins.meanLine.value = round1(average(data));
+
+  applyChartColors(moodChart);
+  moodChart.update();
+
+  // Scroll to the far right so recent entries are visible
   requestAnimationFrame(() => {
     chartScroll.scrollLeft = chartScroll.scrollWidth;
   });
 }
 
 // ─── Dark-mode change listener ─────────────────────────────────────
-// Re-render the chart when the user toggles system dark mode.
 window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
-  if (entries.length) updateChart(entries);
+  if (moodChart && entries.length) {
+    applyChartColors(moodChart);
+    moodChart.update();
+  }
 });
 
 // ─── Boot ──────────────────────────────────────────────────────────
-// Load data as soon as the page is ready.
 refreshAll();
 
 // ─── Export: CSV ────────────────────────────────────────────────────
 
 document.getElementById("btn-csv").addEventListener("click", () => {
-  if (entries.length === 0) { showFeedback("No data to export.", false); return; }
+  if (entries.length === 0) {
+    showFeedback(saveFeedback, "No data to export.", false);
+    return;
+  }
 
   const header = "date,mood,note";
   const rows = entries.map(e => {
-    // Wrap the note in quotes and escape any internal quotes
     const safeNote = '"' + (e.note || "").replace(/"/g, '""') + '"';
     return `${e.day},${e.mood},${safeNote}`;
   });
@@ -448,7 +440,10 @@ document.getElementById("btn-csv").addEventListener("click", () => {
 // ─── Export: TXT ────────────────────────────────────────────────────
 
 document.getElementById("btn-txt").addEventListener("click", () => {
-  if (entries.length === 0) { showFeedback("No data to export.", false); return; }
+  if (entries.length === 0) {
+    showFeedback(saveFeedback, "No data to export.", false);
+    return;
+  }
 
   const lines = [
     "vibe — mood tracker data",
@@ -464,7 +459,7 @@ document.getElementById("btn-txt").addEventListener("click", () => {
   });
 
   // Summary
-  const avg = round1(entries.reduce((s, e) => s + e.mood, 0) / entries.length);
+  const avg = round1(average(entries));
   lines.push("─".repeat(40));
   lines.push(`Total entries: ${entries.length}`);
   lines.push(`All-time average: ${avg}`);
@@ -476,12 +471,11 @@ document.getElementById("btn-txt").addEventListener("click", () => {
 
 document.getElementById("btn-pdf").addEventListener("click", () => {
   if (!moodChart || entries.length === 0) {
-    showFeedback("No chart to export.", false);
+    showFeedback(saveFeedback, "No chart to export.", false);
     return;
   }
 
   try {
-    // --- Build a clean B&W chart on an offscreen canvas ---
     const offCanvas = document.createElement("canvas");
     offCanvas.width  = 1200;
     offCanvas.height = 500;
@@ -511,8 +505,8 @@ document.getElementById("btn-pdf").addEventListener("click", () => {
         animation: false,
         plugins: {
           legend: { display: false },
-          meanLine: false,         // disable the orange dashed line
-          zoneBackground: false,   // disable the coloured bands
+          meanLine: false,
+          zoneBackground: false,
         },
         scales: {
           y: {
@@ -528,13 +522,12 @@ document.getElementById("btn-pdf").addEventListener("click", () => {
           },
         },
       },
-      plugins: [],   // no custom plugins for this instance
+      plugins: [],
     });
 
     const imgData = offCanvas.toDataURL("image/png", 1);
     offChart.destroy();
 
-    // --- Assemble PDF ---
     const { jsPDF } = window.jspdf;
     const doc = new jsPDF({ orientation: "landscape", unit: "mm", format: "a4" });
 
@@ -542,20 +535,17 @@ document.getElementById("btn-pdf").addEventListener("click", () => {
     const pageH = doc.internal.pageSize.getHeight();
     const margin = 15;
 
-    // Title
     doc.setFontSize(16);
     doc.setTextColor("#000");
     doc.text("Mood over time", margin, margin + 4);
 
-    // Date range
     doc.setFontSize(10);
     doc.setTextColor("#555");
     const first = longDate(entries[0].day);
     const last  = longDate(entries[entries.length - 1].day);
-    const avg   = round1(entries.reduce((s, e) => s + e.mood, 0) / entries.length);
+    const avg   = round1(average(entries));
     doc.text(`${first} to ${last}  |  ${entries.length} entries  |  avg ${avg}`, margin, margin + 11);
 
-    // Chart image
     const imgTop = margin + 16;
     const imgW = pageW - margin * 2;
     const imgH = pageH - imgTop - margin;
@@ -564,7 +554,7 @@ document.getElementById("btn-pdf").addEventListener("click", () => {
     doc.save("vibe-mood-chart.pdf");
   } catch (err) {
     console.error("PDF export failed:", err);
-    showFeedback("PDF error: " + err.message, false);
+    showFeedback(saveFeedback, "PDF error: " + err.message, false);
   }
 });
 
@@ -579,7 +569,6 @@ function downloadFile(content, filename, mimeType) {
   a.download = filename;
   document.body.appendChild(a);
   a.click();
-  // Clean up
   requestAnimationFrame(() => {
     document.body.removeChild(a);
     URL.revokeObjectURL(url);

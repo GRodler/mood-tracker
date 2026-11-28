@@ -75,6 +75,7 @@ mood-tracker/
 ├── index.html        # Main application markup & CDN script imports
 ├── style.css         # Complete styling, CSS variables & automatic dark mode
 ├── config.js         # Supabase connection credentials
+├── dates.js          # Shared date helpers (parsing, formatting, shifting, labels)
 ├── db.js             # Database abstraction layer (queries, upserts, backfills)
 ├── app.js            # UI logic, mood form handling, stats calculation, chart & export
 ├── habits.js         # Habit checklist, streak calculations & optimistic state
@@ -179,7 +180,10 @@ const BRAIN_CONFIG = {
   STREAK_AUTOMATIC: 66,   // Days to habit automaticity
   STREAK_MAX: 100,        // Fully lit pathway threshold
   OPACITY_ZERO: 0.06,
-  OPACITY_MAX: 1.0,
+  INTENSITY_MIN_ACTIVE: 0.10,
+  INTENSITY_PRE_AUTO: 0.55,
+  INTENSITY_AUTOMATIC: 0.60,
+  INTENSITY_MAX: 1.0,
   STROKE_WIDTH_MIN: 1.5,
   STROKE_WIDTH_MAX: 3.5,
 };

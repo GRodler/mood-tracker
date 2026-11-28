@@ -67,20 +67,6 @@ async function loadEntryByDay(day) {
 // ─── Habit Tracking Functions ────────────────────────────────────────
 
 /**
- * Format a Date object to YYYY-MM-DD in the local timezone.
- * Helper for habit date arithmetic avoiding timezone bugs.
- *
- * @param {Date} d
- * @returns {string}
- */
-function formatLocalDate(d) {
-  const yyyy = d.getFullYear();
-  const mm   = String(d.getMonth() + 1).padStart(2, "0");
-  const dd   = String(d.getDate()).padStart(2, "0");
-  return `${yyyy}-${mm}-${dd}`;
-}
-
-/**
  * Load all non-archived habits, sorted oldest first (created_at ascending).
  * Returns an array of habit objects: { id, name, archived, created_at }
  * Throws on network / permission errors.
